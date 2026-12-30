@@ -1,0 +1,154 @@
+<main id="studio-main" class="studio">
+  <aside class="panel panel-side">
+    <div>
+      <h2>Capture</h2>
+      <p class="lede">Transcribe a file or dictate from the microphone. Audio stays on this machine.</p>
+    </div>
+
+    <div class="status-pill" [attr.data-state]="engineState() === 'ready' ? 'ready' : engineState() === 'checking' ? 'busy' : 'error'">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span>
+        @if (engineState() === 'ready') {
+          Engine ready
+        } @else if (engineState() === 'checking') {
+          Checking engine
+        } @else {
+          Engine unavailable
+        }
+      </span>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Studio mode">
+      <button class="tab" type="button" role="tab" [attr.aria-selected]="mode() === 'file'" (click)="setMode('file')">
+        File
+      </button>
+      <button class="tab" type="button" role="tab" [attr.aria-selected]="mode() === 'live'" (click)="setMode('live')">
+        Live
+      </button>
+    </div>
+
+    <div class="field">
+      <label for="language">Language</label>
+      <select id="language" [value]="language()" (change)="onLanguageChange($event)">
+        @for (item of languages; track item.code) {
+          <option [value]="item.code">{{ item.label }}</option>
+        }
+      </select>
+      <p class="hint">The recognizer receives one language code. Detect runs tinylid first.</p>
+    </div>
+
+    @if (mode() === 'file') {
+      <div
+        class="dropzone"
+        [attr.data-active]="dragActive()"
+        (dragover)="onDragOver($event)"
+        (dragleave)="onDragLeave()"
+        (drop)="onDrop($event)"
+      >
+        <strong>Drop an audio file</strong>
+        <p class="hint">WAV, MP3, M4A, OGG, or WebM. The browser converts it to 16 kHz mono.</p>
+        <label class="btn" for="audio-file">Choose file</label>
+        <input id="audio-file" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm" hidden (change)="onFileInput($event)" />
+        <div class="actions">
+          <button class="btn" type="button" (click)="loadSample('frase-limpia.wav')">Load Spanish sample</button>
+          <button class="btn" type="button" (click)="loadSample('hola-tinyasr.wav')">Load second sample</button>
+        </div>
+        @if (fileName()) {
+          <p class="meta">{{ fileName() }} · {{ formatDuration(clipDuration()) }}</p>
+        }
+      </div>
+
+      <div class="actions">
+        <button class="btn btn-primary" type="button" [disabled]="!canTranscribe()" (click)="transcribe()">
+          {{ busy() ? 'Working' : 'Transcribe' }}
+        </button>
+      </div>
+
+      <canvas #waveCanvas class="wave" aria-hidden="true"></canvas>
+    } @else {
+      <div class="meter">
+        <div class="meter-bar" aria-hidden="true">
+          <span [style.transform]="'scaleX(' + live.level() + ')'"></span>
+        </div>
+        <span class="meta">{{ live.recording() ? 'Live' : 'Idle' }}</span>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" type="button" (click)="toggleLive()" [disabled]="engineState() !== 'ready'">
+          {{ live.recording() ? 'Stop dictation' : 'Start dictation' }}
+        </button>
+      </div>
+      <p class="hint">Partial text is replaced as the engine revises the open phrase. Committed words stay put.</p>
+    }
+
+    @if (error() || live.error()) {
+      <p class="banner" data-tone="error" role="alert">{{ error() || live.error() }}</p>
+    } @else if (notice()) {
+      <p class="banner" aria-live="polite">{{ notice() }}</p>
+    }
+  </aside>
+
+  <section class="panel" aria-labelledby="transcript-heading">
+    <div>
+      <h2 id="transcript-heading">Transcript</h2>
+      <p class="lede">
+        @if (mode() === 'file' && transcript(); as result) {
+          {{ result.language }} · {{ formatDuration(result.duration) }}
+          @if (detectionNote()) {
+            · {{ detectionNote() }}
+          }
+        } @else if (mode() === 'live' && live.language()) {
+          {{ live.language() }}
+        } @else {
+          Word timings appear here after recognition.
+        }
+      </p>
+    </div>
+
+    <div class="actions">
+      <button class="btn" type="button" (click)="copyText()">Copy text</button>
+      <button class="btn" type="button" (click)="downloadJson()">Download JSON</button>
+    </div>
+
+    @if (mode() === 'file') {
+      @if (transcript(); as result) {
+        <div class="transcript-box">{{ result.text || 'No speech detected.' }}</div>
+        @if (result.words.length) {
+          <div class="word-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Word</th>
+                  <th>Start</th>
+                  <th>End</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (word of result.words; track word.start + word.text) {
+                  <tr>
+                    <td>{{ word.text }}</td>
+                    <td>{{ formatTimestamp(word.start) }}</td>
+                    <td>{{ formatTimestamp(word.end) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+        <pre class="json-box">{{ result | json }}</pre>
+      } @else {
+        <p class="empty">Load a sample or drop a recording, then transcribe. Silence returns empty text, not an error.</p>
+      }
+    } @else {
+      @if (liveText() || livePartial()) {
+        <div class="transcript-box">
+          {{ liveText() }}
+          @if (livePartial()) {
+            <span class="partial"> {{ livePartial() }}</span>
+          }
+        </div>
+      } @else {
+        <p class="empty">Start dictation and speak. Committed words stay in the transcript; the open phrase updates in place.</p>
+      }
+    }
+  </section>
+</main>
