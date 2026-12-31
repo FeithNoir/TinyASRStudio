@@ -7,6 +7,7 @@ import { TinyAsrEngine } from './tinyasr-engine.mjs';
 
 const engine = new TinyAsrEngine();
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
+let activeLiveSocket = null;
 
 const server = createServer(async (req, res) => {
   try {
@@ -75,7 +76,7 @@ const server = createServer(async (req, res) => {
     sendJson(req, res, 404, { error: 'Not found.' });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Adapter error.';
-    const status = /missing|must be|unsupported|too large|duration/i.test(message) ? 400 : 500;
+    const status = /missing|must be|unsupported|too large|duration|chunk/i.test(message) ? 400 : 500;
     sendJson(req, res, status, { error: message });
   }
 });
@@ -96,6 +97,13 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 sockets.on('connection', (ws) => {
+  if (activeLiveSocket && activeLiveSocket.readyState === activeLiveSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'error', message: 'A live dictation session is already running.' }));
+    ws.close();
+    return;
+  }
+  activeLiveSocket = ws;
+
   let started = false;
   let finishing = false;
   const pending = [];
@@ -108,6 +116,11 @@ sockets.on('connection', (ws) => {
     }
   };
 
+  ws.on('error', (error) => {
+    const message = error instanceof Error ? error.message : 'Live dictation socket failed.';
+    console.error('live socket error', message);
+  });
+
   ws.on('message', (data, isBinary) => {
     chain = chain.then(async () => {
       if (finishing) {
@@ -115,6 +128,9 @@ sockets.on('connection', (ws) => {
       }
       if (isBinary) {
         const samples = bufferToFloat32(data);
+        if (!samples.length) {
+          return;
+        }
         if (!started) {
           pending.push(samples);
           const total = pending.reduce((sum, chunk) => sum + chunk.length, 0);
@@ -123,20 +139,14 @@ sockets.on('connection', (ws) => {
             await engine.startLive(language);
             started = true;
             send({ type: 'ready', language });
-            for (const chunk of pending) {
-              const events = await engine.pushLive(chunk);
-              for (const event of events) {
-                send(event);
-              }
-            }
-            pending.length = 0;
+            await flushPending(pending, send);
           }
           return;
         }
         liveBuffer = concatFloat32([liveBuffer, samples]);
-        if (liveBuffer.length >= 16000) {
-          const chunk = padToChunk(liveBuffer);
-          liveBuffer = new Float32Array(0);
+        while (liveBuffer.length >= 16000) {
+          const chunk = liveBuffer.subarray(0, 16000);
+          liveBuffer = new Float32Array(liveBuffer.subarray(16000));
           const events = await engine.pushLive(chunk);
           for (const event of events) {
             send(event);
@@ -145,20 +155,24 @@ sockets.on('connection', (ws) => {
         return;
       }
 
-      const message = JSON.parse(String(data));
+      let message;
+      try {
+        message = JSON.parse(String(data));
+      } catch {
+        send({ type: 'error', message: 'Live dictation received a malformed control message.' });
+        return;
+      }
+      if (!message || typeof message !== 'object') {
+        send({ type: 'error', message: 'Live dictation received an invalid control message.' });
+        return;
+      }
       if (message.type === 'start') {
         const requested = String(message.language || 'auto').trim().toLowerCase();
         if (requested && requested !== 'auto') {
           await engine.startLive(requested);
           started = true;
           send({ type: 'ready', language: requested });
-          for (const chunk of pending) {
-            const events = await engine.pushLive(chunk);
-            for (const event of events) {
-              send(event);
-            }
-          }
-          pending.length = 0;
+          await flushPending(pending, send);
         } else {
           pending.language = 'auto';
         }
@@ -172,13 +186,7 @@ sockets.on('connection', (ws) => {
             await engine.startLive(language);
             started = true;
             send({ type: 'ready', language });
-            for (const chunk of pending) {
-              const events = await engine.pushLive(chunk);
-              for (const event of events) {
-                send(event);
-              }
-            }
-            pending.length = 0;
+            await flushPending(pending, send);
           } else {
             send({ type: 'replace', text: '' });
             send({ type: 'done' });
@@ -207,10 +215,18 @@ sockets.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    if (activeLiveSocket === ws) {
+      activeLiveSocket = null;
+    }
     if (started) {
       engine.finishLive().catch(() => undefined);
     }
   });
+});
+
+sockets.on('error', (error) => {
+  const message = error instanceof Error ? error.message : 'Live dictation server failed.';
+  console.error('live server error', message);
 });
 
 server.listen(adapterConfig.port, adapterConfig.host, async () => {
@@ -299,9 +315,29 @@ function parseCandidates(value) {
   return value.split(',').map((item) => item.trim()).filter(Boolean);
 }
 
+async function flushPending(pending, send) {
+  const merged = concatFloat32(pending);
+  pending.length = 0;
+  let offset = 0;
+  while (offset + 16000 <= merged.length) {
+    const events = await engine.pushLive(merged.subarray(offset, offset + 16000));
+    for (const event of events) {
+      send(event);
+    }
+    offset += 16000;
+  }
+  if (offset < merged.length) {
+    const events = await engine.pushLive(padToChunk(merged.subarray(offset)));
+    for (const event of events) {
+      send(event);
+    }
+  }
+}
+
 function bufferToFloat32(data) {
   const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
-  const samples = new Float32Array(buffer.byteLength / 4);
+  const usable = buffer.byteLength - (buffer.byteLength % 4);
+  const samples = new Float32Array(usable / 4);
   for (let i = 0; i < samples.length; i += 1) {
     samples[i] = buffer.readFloatLE(i * 4);
   }
@@ -351,6 +387,10 @@ function writeCors(req, res) {
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Cache-Control', 'no-store');
 }
 
 function sendJson(req, res, status, payload) {

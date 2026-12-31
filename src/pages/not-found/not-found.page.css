@@ -1,0 +1,39 @@
+:host {
+  display: block;
+  min-height: 0;
+  height: 100%;
+}
+
+.not-found {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--space-4);
+  min-height: 0;
+  height: 100%;
+  padding: var(--space-6);
+}
+
+.kicker {
+  color: var(--ink-3);
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.not-found h2 {
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+
+.lede {
+  max-width: 36rem;
+  color: var(--ink-2);
+}
+
+@media (max-width: 900px) {
+  .not-found {
+    padding: var(--space-5) var(--space-4);
+  }
+}

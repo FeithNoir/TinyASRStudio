@@ -1,4 +1,4 @@
-<main id="studio-main" class="studio">
+<main id="main-content" class="studio">
   <aside class="panel panel-side">
     <div>
       <h2>Capture</h2>
@@ -70,11 +70,16 @@
         <div class="meter-bar" aria-hidden="true">
           <span [style.transform]="'scaleX(' + live.level() + ')'"></span>
         </div>
-        <span class="meta">{{ live.recording() ? 'Live' : 'Idle' }}</span>
+        <span class="meta">{{ live.recording() ? 'Live' : live.starting() ? 'Starting' : 'Idle' }}</span>
       </div>
       <div class="actions">
-        <button class="btn btn-primary" type="button" (click)="toggleLive()" [disabled]="engineState() !== 'ready'">
-          {{ live.recording() ? 'Stop dictation' : 'Start dictation' }}
+        <button
+          class="btn btn-primary"
+          type="button"
+          (click)="toggleLive()"
+          [disabled]="engineState() !== 'ready' || (live.starting() && !live.recording())"
+        >
+          {{ live.recording() ? 'Stop dictation' : live.starting() ? 'Starting' : 'Start dictation' }}
         </button>
       </div>
       <p class="hint">Partial text is replaced as the engine revises the open phrase. Committed words stay put.</p>

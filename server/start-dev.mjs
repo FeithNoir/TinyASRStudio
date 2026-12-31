@@ -73,4 +73,4 @@ if (!existsSync(ngCli)) {
 
 runNode(['server/adapter.mjs']);
 await waitForAdapter();
-runNode([ngCli, 'serve', '--proxy-config', 'proxy.conf.json']);
+runNode([ngCli, 'serve', '--host', '127.0.0.1', '--proxy-config', 'proxy.conf.json']);

@@ -12,6 +12,8 @@ export class TinyAsrEngine {
   #languages = ['en', 'es', 'it', 'pt'];
   #live = false;
   #closed = false;
+  #startPromise = null;
+  #stopping = null;
 
   get languages() {
     return [...this.#languages];
@@ -29,28 +31,18 @@ export class TinyAsrEngine {
     if (this.#ready) {
       return;
     }
-    const missing = missingEngineFiles();
-    if (missing.length) {
-      throw new Error(`TinyASR files are missing: ${missing.join(', ')}`);
+    if (this.#stopping) {
+      await this.#stopping;
     }
-    await this.#spawn();
-    await this.#request({ op: 'hello' });
-    const loaded = await this.#request({
-      op: 'load',
-      name: adapterConfig.modelName,
-      path: adapterConfig.modelPath.replaceAll('\\', '/'),
-      threads: adapterConfig.threads,
-      para: true,
-    });
-    if (Array.isArray(loaded.langs) && loaded.langs.length) {
-      this.#languages = loaded.langs;
+    if (this.#ready) {
+      return;
     }
-    await this.#request({
-      op: 'load_lid',
-      path: adapterConfig.lidPath.replaceAll('\\', '/'),
-      threads: adapterConfig.threads,
-    });
-    this.#ready = true;
+    if (!this.#startPromise) {
+      this.#startPromise = this.#boot().finally(() => {
+        this.#startPromise = null;
+      });
+    }
+    return this.#startPromise;
   }
 
   async detect(samples, candidates = this.#languages) {
@@ -114,7 +106,7 @@ export class TinyAsrEngine {
     return this.#enqueue(async () => {
       await this.start();
       if (this.#live) {
-        throw new Error('A live dictation session is already running.');
+        await this.#finishLiveUnlocked();
       }
       const lang = this.#assertLanguage(language);
       const event = await this.#request({
@@ -136,6 +128,9 @@ export class TinyAsrEngine {
       if (!this.#live) {
         throw new Error('Live dictation is not running.');
       }
+      if (!samples.length || samples.length % 16000 !== 0) {
+        throw new Error('Live audio must be sent in 1-second chunks.');
+      }
       const event = await this.#request({ op: 'push', samples: samples.length }, samples);
       if (event.ev === 'error') {
         throw new Error(event.message || 'TinyASR rejected a live audio chunk.');
@@ -145,36 +140,75 @@ export class TinyAsrEngine {
   }
 
   async finishLive() {
-    return this.#enqueue(async () => {
-      if (!this.#live) {
-        return { language: '', events: [] };
-      }
-      const event = await this.#request({ op: 'finish' });
-      this.#live = false;
-      if (event.ev === 'error') {
-        throw new Error(event.message || 'TinyASR could not finish live dictation.');
-      }
-      return {
-        language: event.lang || '',
-        events: Array.isArray(event.events) ? event.events : [],
-      };
-    });
+    return this.#enqueue(async () => this.#finishLiveUnlocked());
   }
 
   async stop() {
+    if (this.#stopping) {
+      return this.#stopping;
+    }
+    this.#stopping = this.#stopUnlocked().finally(() => {
+      this.#stopping = null;
+    });
+    return this.#stopping;
+  }
+
+  async #boot() {
+    const missing = missingEngineFiles();
+    if (missing.length) {
+      throw new Error(`TinyASR files are missing: ${missing.join(', ')}`);
+    }
+    await this.#spawn();
+    await this.#request({ op: 'hello' });
+    const loaded = await this.#request({
+      op: 'load',
+      name: adapterConfig.modelName,
+      path: adapterConfig.modelPath.replaceAll('\\', '/'),
+      threads: adapterConfig.threads,
+      para: true,
+    });
+    if (Array.isArray(loaded.langs) && loaded.langs.length) {
+      this.#languages = loaded.langs;
+    }
+    await this.#request({
+      op: 'load_lid',
+      path: adapterConfig.lidPath.replaceAll('\\', '/'),
+      threads: adapterConfig.threads,
+    });
+    this.#ready = true;
+  }
+
+  async #finishLiveUnlocked() {
+    if (!this.#live) {
+      return { language: '', events: [] };
+    }
+    const event = await this.#request({ op: 'finish' });
+    this.#live = false;
+    if (event.ev === 'error') {
+      throw new Error(event.message || 'TinyASR could not finish live dictation.');
+    }
+    return {
+      language: event.lang || '',
+      events: Array.isArray(event.events) ? event.events : [],
+    };
+  }
+
+  async #stopUnlocked() {
     this.#closed = true;
     this.#ready = false;
     this.#live = false;
-    if (!this.#child) {
+    const child = this.#child;
+    this.#child = null;
+    this.#rejectAll(new Error('TinyASR engine process exited.'));
+    if (!child) {
       return;
     }
     try {
-      this.#child.stdin.write(`${JSON.stringify({ op: 'quit' })}\n`);
+      child.stdin.write(`${JSON.stringify({ op: 'quit' })}\n`);
     } catch {
       // The process may already be gone.
     }
-    this.#child.kill();
-    this.#child = null;
+    child.kill();
   }
 
   #assertLanguage(language) {
@@ -199,17 +233,33 @@ export class TinyAsrEngine {
       return;
     }
     this.#closed = false;
-    this.#child = spawn(adapterConfig.cliPath, ['serve'], {
+    this.#buffer = Buffer.alloc(0);
+    const child = spawn(adapterConfig.cliPath, ['serve'], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    this.#child.stdout.on('data', (chunk) => this.#onStdout(chunk));
-    this.#child.stderr.on('data', () => undefined);
-    this.#child.on('exit', () => {
-      this.#ready = false;
-      this.#live = false;
-      this.#child = null;
-      this.#rejectAll(new Error('TinyASR engine process exited.'));
+    this.#child = child;
+    child.stdout.on('data', (chunk) => {
+      if (this.#child === child) {
+        this.#onStdout(chunk);
+      }
+    });
+    child.stderr.on('data', () => undefined);
+    child.on('error', (error) => {
+      if (this.#child === child) {
+        this.#ready = false;
+        this.#live = false;
+        this.#child = null;
+        this.#rejectAll(error instanceof Error ? error : new Error('TinyASR engine failed to start.'));
+      }
+    });
+    child.on('exit', () => {
+      if (this.#child === child) {
+        this.#ready = false;
+        this.#live = false;
+        this.#child = null;
+        this.#rejectAll(new Error('TinyASR engine process exited.'));
+      }
     });
   }
 

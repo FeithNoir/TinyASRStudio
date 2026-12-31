@@ -5,18 +5,22 @@ import {
   ElementRef,
   PLATFORM_ID,
   computed,
+  effect,
   inject,
   signal,
   viewChild,
 } from '@angular/core';
 import { AsrHttpAdapter } from '../../adapters/asr-http.adapter';
 import { AudioDecodeService } from '../../core/services/audio-decode.service';
+import { AlertsService } from '../../core/services/alerts.service';
 import { LiveDictationService } from '../../core/services/live-dictation.service';
 import { MODEL_LANGUAGES, type CanonicalTranscript, type LanguageChoice } from '../../core/models/transcript.model';
 import { formatDuration, formatTimestamp } from '../../core/parsers/transcript.parser';
 import { downsamplePeaks } from '../../core/parsers/wav.parser';
 
 type StudioMode = 'file' | 'live';
+
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 @Component({
   selector: 'app-studio-page',
@@ -29,6 +33,7 @@ export class StudioPage {
   readonly #platformId = inject(PLATFORM_ID);
   readonly #asr = inject(AsrHttpAdapter);
   readonly #audio = inject(AudioDecodeService);
+  readonly #alerts = inject(AlertsService);
   readonly live = inject(LiveDictationService);
 
   readonly languages = MODEL_LANGUAGES;
@@ -55,11 +60,23 @@ export class StudioPage {
   );
 
   #clip: { wav: ArrayBuffer; samples: Float32Array; duration: number } | null = null;
+  #shownLiveError = '';
 
   constructor() {
     if (isPlatformBrowser(this.#platformId)) {
       void this.refreshHealth();
     }
+    effect(() => {
+      const message = this.live.error();
+      if (message && message !== this.#shownLiveError) {
+        this.#shownLiveError = message;
+        this.error.set(message);
+        void this.#alerts.error(message, 'Live dictation failed');
+      }
+      if (!message) {
+        this.#shownLiveError = '';
+      }
+    });
   }
 
   formatDuration = formatDuration;
@@ -70,15 +87,30 @@ export class StudioPage {
       const health = await this.#asr.health();
       this.engineState.set(health.engine === 'ready' ? 'ready' : 'unavailable');
       if (health.engine !== 'ready') {
-        this.error.set('TinyASR engine is unavailable. Check the local CLI and model paths.');
+        await this.#fail('TinyASR engine is unavailable. Check the local CLI and model paths.');
       }
     } catch (error) {
       this.engineState.set('unavailable');
-      this.error.set(this.#asr.readError(error));
+      await this.#fail(this.#asr.readError(error));
     }
   }
 
-  setMode(mode: StudioMode): void {
+  async setMode(mode: StudioMode): Promise<void> {
+    if (mode === this.mode()) {
+      return;
+    }
+    if (this.live.recording() || this.live.starting()) {
+      const confirmed = await this.#alerts.confirm({
+        title: 'Stop live dictation',
+        message: 'Switching modes stops the microphone and keeps the committed transcript.',
+        confirmLabel: 'Stop and switch',
+        cancelLabel: 'Keep dictating',
+      });
+      if (!confirmed) {
+        return;
+      }
+      await this.live.stop();
+    }
     this.mode.set(mode);
     this.error.set('');
     this.notice.set('');
@@ -95,6 +127,7 @@ export class StudioPage {
     if (file) {
       void this.loadFile(file);
     }
+    input.value = '';
   }
 
   onDragOver(event: DragEvent): void {
@@ -116,17 +149,31 @@ export class StudioPage {
   }
 
   async loadSample(name: 'frase-limpia.wav' | 'hola-tinyasr.wav'): Promise<void> {
-    const response = await fetch(`/samples/${name}`);
-    const blob = await response.blob();
-    await this.loadFile(new File([blob], name, { type: 'audio/wav' }));
+    try {
+      const response = await fetch(`/samples/${name}`);
+      if (!response.ok) {
+        throw new Error('The sample recording could not be loaded.');
+      }
+      const blob = await response.blob();
+      await this.loadFile(new File([blob], name, { type: 'audio/wav' }));
+    } catch (error) {
+      await this.#fail(error instanceof Error ? error.message : 'The sample recording could not be loaded.');
+    }
   }
 
   async loadFile(file: File): Promise<void> {
     this.error.set('');
     this.notice.set('');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      await this.#fail('This file is larger than 25 MB. Choose a shorter recording.');
+      return;
+    }
     this.busy.set(true);
     try {
       this.#clip = await this.#audio.decodeFile(file);
+      if (this.#clip.duration > 15 * 60) {
+        throw new Error('Audio duration exceeds the 15 minute limit.');
+      }
       this.clipReady.set(true);
       this.fileName.set(file.name);
       this.clipDuration.set(this.#clip.duration);
@@ -134,10 +181,14 @@ export class StudioPage {
       this.transcript.set(null);
       this.detectionNote.set('');
       requestAnimationFrame(() => this.drawWaveform());
-    } catch {
+    } catch (error) {
       this.#clip = null;
       this.clipReady.set(false);
-      this.error.set('This file could not be decoded. Use WAV, MP3, M4A, OGG, or WebM audio.');
+      const message =
+        error instanceof Error && error.message.includes('15 minute')
+          ? error.message
+          : 'This file could not be decoded. Use WAV, MP3, M4A, OGG, or WebM audio.';
+      await this.#fail(message);
     } finally {
       this.busy.set(false);
     }
@@ -145,7 +196,7 @@ export class StudioPage {
 
   async transcribe(): Promise<void> {
     if (!this.#clip) {
-      this.error.set('Choose an audio file first.');
+      await this.#fail('Choose an audio file first.');
       return;
     }
     this.busy.set(true);
@@ -164,7 +215,7 @@ export class StudioPage {
       this.transcript.set(result);
       this.notice.set(result.text ? 'Transcript ready.' : 'No speech was detected in this audio.');
     } catch (error) {
-      this.error.set(this.#asr.readError(error));
+      await this.#fail(this.#asr.readError(error));
       this.notice.set('');
     } finally {
       this.busy.set(false);
@@ -174,25 +225,36 @@ export class StudioPage {
   async toggleLive(): Promise<void> {
     this.error.set('');
     try {
-      if (this.live.recording()) {
+      if (this.live.recording() || this.live.starting()) {
         await this.live.stop();
         this.notice.set('Dictation stopped.');
       } else {
+        this.notice.set(
+          this.language() === 'auto'
+            ? 'Starting the microphone and detecting language…'
+            : 'Starting the microphone…',
+        );
         await this.live.start(this.language());
         this.notice.set('Listening. Partial words stay muted until they commit.');
       }
     } catch (error) {
-      this.error.set(error instanceof Error ? error.message : 'Microphone access failed.');
+      const message = error instanceof Error ? error.message : 'Microphone access failed.';
+      await this.#fail(message, 'Live dictation failed');
     }
   }
 
   async copyText(): Promise<void> {
     const text = this.mode() === 'live' ? `${this.liveText()} ${this.livePartial()}`.trim() : this.transcript()?.text;
     if (!text) {
+      await this.#alerts.info('There is no transcript text to copy yet.');
       return;
     }
-    await navigator.clipboard.writeText(text);
-    this.notice.set('Transcript copied.');
+    try {
+      await navigator.clipboard.writeText(text);
+      this.notice.set('Transcript copied.');
+    } catch {
+      await this.#fail('The browser blocked clipboard access. Copy the transcript manually.');
+    }
   }
 
   downloadJson(): void {
@@ -205,6 +267,7 @@ export class StudioPage {
           }
         : this.transcript();
     if (!payload) {
+      void this.#alerts.info('Transcribe a file or dictate first, then download the JSON.');
       return;
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -212,6 +275,7 @@ export class StudioPage {
     const link = document.createElement('a');
     link.href = url;
     link.download = 'transcript.json';
+    link.rel = 'noopener';
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -243,5 +307,10 @@ export class StudioPage {
       const y = (height - barHeight) / 2;
       ctx.fillRect(x, y, barWidth, barHeight);
     });
+  }
+
+  async #fail(message: string, title = 'Something went wrong'): Promise<void> {
+    this.error.set(message);
+    await this.#alerts.error(message, title);
   }
 }

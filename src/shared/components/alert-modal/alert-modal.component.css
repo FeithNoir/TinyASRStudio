@@ -1,0 +1,70 @@
+:host {
+  display: contents;
+}
+
+.alert-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+
+.alert-dialog::backdrop {
+  background: color-mix(in srgb, #1b2421 55%, transparent);
+}
+
+.alert-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overscroll-behavior: contain;
+}
+
+.alert-kicker {
+  color: var(--ink-3);
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.alert-dialog[data-tone='error'] .alert-kicker,
+.alert-dialog[data-tone='error'] h2 {
+  color: var(--danger);
+}
+
+.alert-dialog[data-tone='warning'] .alert-kicker {
+  color: var(--accent);
+}
+
+.alert-dialog[data-tone='success'] .alert-kicker {
+  color: var(--ok);
+}
+
+.alert-card h2 {
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.alert-card p {
+  color: var(--ink-2);
+}
+
+.alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+@media (max-width: 480px) {
+  .alert-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

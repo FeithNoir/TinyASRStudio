@@ -1,0 +1,22 @@
+<dialog
+  #dialog
+  class="alert-dialog"
+  [attr.data-tone]="alert().tone"
+  aria-labelledby="alert-title"
+  aria-describedby="alert-message"
+  (cancel)="onCancel($event)"
+>
+  <div class="alert-card">
+    <p class="alert-kicker">{{ toneLabel() }}</p>
+    <h2 id="alert-title">{{ alert().title }}</h2>
+    <p id="alert-message">{{ alert().message }}</p>
+    <div class="alert-actions">
+      @if (alert().cancelLabel) {
+        <button class="btn" type="button" (click)="dismiss()">{{ alert().cancelLabel }}</button>
+      }
+      <button class="btn btn-primary" type="button" data-confirm (click)="confirm()">
+        {{ alert().confirmLabel }}
+      </button>
+    </div>
+  </div>
+</dialog>

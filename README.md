@@ -27,9 +27,17 @@ Live dictation keeps the engine local and shows committed versus partial text.
 
 ![Live dictation on desktop](docs/screenshots/studio-live-desktop.png)
 
+If Live cannot start, a modal names the failure instead of leaving it only in the browser console.
+
+![Live dictation error modal](docs/screenshots/studio-live-error.png)
+
 The same studio stacks for a phone-width viewport.
 
 ![Studio layout on mobile](docs/screenshots/studio-mobile.png)
+
+Unknown addresses fall back to a 404 page with a way back to the studio.
+
+![Not found fallback](docs/screenshots/studio-not-found.png)
 
 ## Architecture
 
@@ -55,7 +63,9 @@ flowchart LR
 | Layer | Role |
 | --- | --- |
 | `src/pages/studio` | File transcription and live dictation UI |
-| `src/core` | Transcript models, WAV helpers, theme and audio services |
+| `src/pages/not-found` | 404 fallback for unknown routes |
+| `src/core` | Transcript models, WAV helpers, theme, audio, and alerts services |
+| `src/shared` | Presentational alert modal |
 | `src/adapters` | Validated HTTP client for the local API |
 | `server/` | Loopback adapter bound to `127.0.0.1` |
 
@@ -95,7 +105,7 @@ npm install
 npm start
 ```
 
-`npm start` launches the adapter, waits for `/api/health`, then serves the Angular app at [http://localhost:4200](http://localhost:4200).
+`npm start` launches the adapter, waits for `/api/health`, then serves the Angular app at [http://127.0.0.1:4200](http://127.0.0.1:4200) and [http://localhost:4200](http://localhost:4200).
 
 Useful scripts:
 
@@ -112,9 +122,12 @@ Two sample WAVs ship in `public/samples/` so the studio can be tried without a p
 ## Design and engineering notes
 
 - Light and dark themes, mobile-first layout, 44 px touch targets, and keyboard focus rings.
+- Failures open a shared modal through the core alerts service, including microphone, adapter, and decode errors.
+- Unknown routes render a 404 page instead of silently returning to the studio.
 - The browser decodes uploads and resamples to 16 kHz mono before upload, so FFmpeg is not required for common formats.
-- Live audio is batched into 1-second PCM chunks before it reaches the CLI.
-- External adapter responses are validated with Zod.
+- Live audio is batched into 1-second PCM chunks before it reaches the CLI. The adapter keeps a single engine process and one live session at a time.
+- The dev server and adapter stay on loopback hosts, reject unexpected origins, and send `nosniff`, frame, and referrer protections.
+- External adapter responses and live events are validated with Zod.
 - No telemetry, no cloud speech API, and no runtime AI SDK.
 
 Project guidelines that still apply:

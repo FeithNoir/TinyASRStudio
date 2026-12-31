@@ -390,6 +390,12 @@ button {
 }
 
 @media (max-width: 900px) {
+  .app-shell {
+    height: auto;
+    min-height: 100dvh;
+    overflow: auto;
+  }
+
   .app-header,
   .panel {
     padding-inline: var(--space-4);
@@ -397,13 +403,19 @@ button {
 
   .studio {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    height: auto;
+  }
+
+  .panel,
+  .panel-side {
+    overflow: visible;
+    max-height: none;
   }
 
   .panel-side {
     border-right: 0;
     border-bottom: 1px solid var(--line);
-    max-height: 62dvh;
   }
 
   .brand p {
